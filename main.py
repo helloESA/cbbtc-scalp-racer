@@ -55,7 +55,7 @@ FLOOR = 200 * QUOTE  # a grid sell never takes the position under this
 CEIL = 950 * QUOTE   # a grid buy never takes the position over this
 MIN = 100 * QUOTE    # the replay refuses orders smaller than 100 USDC
 STEP = 30            # grid spacing, basis points from the anchor
-PACER = 3           # bars a grid buy must wait after the last one
+PACER = 10           # bars a grid buy must wait after the last one
 SLIP = 300           # per-order slippage cap, basis points off the close
 
 _opened = False  # the core long is on
