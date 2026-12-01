@@ -1,147 +1,140 @@
-"""Scalp racer for the make.fun 4-hour BTC race, 1 December 2026.
+"""cbBTC Scalp Racer: a paced grid for the 4-hour scalp race.
 
-Four hours of one-minute cbBTC bars is a sprinter's window: 240
-decisions, one-bar fill latency, and a field ranked by net PnL among
-the bots that clear a real bar this time — at least 20 trades of
-100 USDC or more, drawdown at most 25%. A round trip costs about
-26 bps once the 4 bps fee, the 2 bps modelled slippage and the
-fill's own price impact on the pool are counted.
+The race window is only 4 hours of 1-minute bars, and an entry clears the
+bar only with at least 20 trades, so this bot is built to keep trading
+steadily rather than to sit on one big position. A full round trip costs
+roughly 26 bps once the fill fee, the modelled slippage and the pool price
+impact are added up, so every grid step has to be wider than that cost or
+the grid would churn itself broke.
 
-The design is a paced grid, tuned for a short window. A core long
-goes on at the first price, so the bot is invested from the opening
-minute. From there the grid anchor sits at the price of the last
-decision: a close a full step below it buys one slice back, a close
-a full step above it sells one slice off. A completed round trip
-banks twice the step on the slice against roughly 26 bps of cost.
+The design is a paced grid around a moving anchor. It opens with a modest
+core long, then sells one slice each time the close rises a fixed step
+above the anchor and buys one slice back each time the close falls a step
+below it, never letting the position drop under a floor or grow past a
+ceiling. After a grid buy it waits a few bars before buying again, which
+stops a straight slide from stacking buys bar after bar.
 
-The sizing was settled by measurement on this round's frozen four
-hours, and the first guess was wrong in an instructive way. A
-500 USDC core with 450 USDC slices earned the most (+22.42) but
-traded only 11 times: core plus one slice already touches the
-950 USDC position ceiling, so the grid spent the window parked at
-its cap, unable to buy. The bar counts trades, so the slices had to
-shrink until several could stack inside the band. A 300 USDC core
-with 200 USDC slices at a 30 bps step traded 31 times for
-+14.12 USDC — the best profit of any setting that clears the trade
-bar with real margin (35 bps earned a touch more, +15.19, but with
-only 25 trades; in an unseen live window the bar is a cliff, and
-margin over it is worth more than a point of paper profit).
+Sizing was the lesson of the dev window. A 500 USDC core with 450 USDC
+slices earned more per trade but traded only 11 times: the core plus a
+single slice already touches the 950 USDC ceiling, so the grid parks at
+its cap and goes quiet. Shrinking to a 300 USDC core and 200 USDC slices
+at a 30 bps step traded 31 times and finished at +14.12 USDC.
 
-The pacer is the scalp safeguard: after a grid buy the bot waits
-out 3 bars before it may buy again, however far the price runs, so
-one dip leg cannot be bought twice — and the wait was measured
-too: no wait at all earned +13.58 over the same 31 trades, 5 bars
-or more starved the count to 23 trades and +11.80. Sells are never
-paced: harvesting a bounce is always allowed. The position is
-kept inside a wide band — never under 200 USDC, never over 950 —
-so one bad hour cannot sink the account.
+The pacer was measured, not guessed. With no wait between grid buys the
+same 31 trades made +13.58 USDC; waiting 5 or more bars starved the count
+down to 23 trades and +11.80 USDC. Three bars is the sweet spot: enough
+pause to skip the worst of a slide, short enough to keep the trade count
+healthy.
 
-Everything is a pure function of the bars shown: no clock, no
-environment, no randomness, no network. Protocol
-agent-fun/bars-replay/v1, through the vendored SDK.
+The bot is a pure function of the bars it is fed: after the hello it reads
+each batch, answers with its orders, and uses no clock, no environment,
+no randomness and no network.
 """
 
 import os
 import sys
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(_HERE, "vendor"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
+
 import makefun_bars
 
 PAIR = "CBBTC"
-QUOTE = 1_000_000  # the replay quotes in micro-USDC
 
-CORE = 300 * QUOTE   # opening long
-SLICE = 200 * QUOTE  # one grid trade, in quote value
-FLOOR = 200 * QUOTE  # a grid sell never takes the position under this
-CEIL = 950 * QUOTE   # a grid buy never takes the position over this
-MIN = 100 * QUOTE    # the replay refuses orders smaller than 100 USDC
-STEP = 30            # grid spacing, basis points from the anchor
-PACER = 3           # bars a grid buy must wait after the last one
-SLIP = 300           # per-order slippage cap, basis points off the close
+# Amounts are in quote units: 1 USDC is 1,000,000 of them.
+UNIT = 1_000_000
+CORE = 300 * UNIT    # opening long
+SLICE = 200 * UNIT   # one grid trade
+FLOOR = 200 * UNIT   # a grid sell never takes the position below this
+CEIL = 950 * UNIT    # a grid buy never takes the position above this
+MIN = 100 * UNIT     # the replay's minimum order size
 
-_opened = False  # the core long is on
-_anchor = None   # raw close at which the last order was decided
-_wait = 0        # bars left before another grid buy is allowed
+STEP = 30    # grid step, in basis points of the anchor
+PACER = 3    # bars to wait after a grid buy before buying again
+SLIP = 300   # per-order slippage cap, in basis points
 
-
-def _sale_qty(book, want):
-    """How many base units a sale of about `want` quote comes to.
-
-    The replay prices a sale at the latest close and rejects one that
-    lands under the minimum order value, so the amount is rounded up
-    with a half-percent cushion instead of down. When what would
-    remain is itself under the minimum, the whole holding goes: the
-    replay always allows a sale that empties the position.
-    """
-    held = book.positions.get(PAIR)
-    if held is None or held.qty <= 0:
-        return 0
-    worth = book.value(PAIR, held.qty)
-    if worth <= 0:
-        return 0
-    if worth - want < MIN:
-        return held.qty
-    padded = want * 1005 // 1000
-    qty = -(-held.qty * padded // worth)  # ceiling division
-    return qty if 0 < qty <= held.qty else held.qty
+_opened = False
+_anchor = None
+_wait = 0
 
 
-def _buy(book, want):
-    room = book.weight_room(PAIR)
-    size = min(want, book.cash, room)
+def _buy_order(state, want):
+    """A buy order spending up to `want`, or None when it cannot clear MIN."""
+    size = min(want, state.cash, state.weight_room(PAIR))
     if size < MIN:
         return None
-    return {"side": "buy", "symbol": PAIR,
-            "notional_quote_units": size, "max_slippage_bps": SLIP}
+    return {
+        "side": "buy",
+        "symbol": PAIR,
+        "notional_quote_units": size,
+        "max_slippage_bps": SLIP,
+    }
 
 
-def _sell(book, want):
-    qty = _sale_qty(book, want)
-    if qty <= 0:
-        return None
-    return {"side": "sell", "symbol": PAIR, "qty": qty,
-            "max_slippage_bps": SLIP}
+def _sell_qty(held_qty, worth, want):
+    """How much to sell so the sale is worth about `want` at the close.
+
+    Fills are priced at the latest close and the replay rejects a sale
+    worth less than the minimum unless it empties the position, so when
+    selling `want` would leave a remainder worth less than MIN the whole
+    holding goes instead. Otherwise the quantity is the `want` share of
+    the holding, padded by half a percent and rounded up, so the sale
+    clears the minimum instead of falling a hair short of it.
+    """
+    if held_qty <= 0 or worth <= 0:
+        return 0
+    if worth - want < MIN:
+        return held_qty
+    padded = want * 1005 // 1000
+    qty = (held_qty * padded + worth - 1) // worth
+    return min(qty, held_qty)
 
 
-def on_batch(book, batch):
+def on_batch(state, batch):
+    """Answer one batch with at most one order, following the grid."""
     global _opened, _anchor, _wait
-    if book.warming_up:
+
+    if state.warming_up:
         return []
-    px = book.close(PAIR)
-    if px is None:
+    close = state.close(PAIR)
+    if close is None:
         return []
-    held = book.positions.get(PAIR)
-    worth = book.value(PAIR, held.qty) if held is not None else 0
     if _wait > 0:
         _wait -= 1
 
-    # First price seen: put the core long on.
     if not _opened:
-        order = _buy(book, CORE)
+        order = _buy_order(state, CORE)
         if order is None:
             return []
         _opened = True
-        _anchor = px
+        _anchor = close
         return [order]
 
-    # A full step up from the anchor: harvest one slice.
-    if px * 10_000 >= _anchor * (10_000 + STEP) and worth - SLICE >= FLOOR:
-        order = _sell(book, SLICE)
-        if order is not None:
-            _anchor = px
-            return [order]
+    held = state.positions.get(PAIR)
+    held_qty = held.qty if held is not None else 0
+    worth = state.value(PAIR, held_qty) if held_qty > 0 else 0
 
-    # A full step down: buy the slice back — but only once the pacer
-    # has run down, and only while cash and the band allow it.
-    if (px * 10_000 <= _anchor * (10_000 - STEP)
-            and worth + SLICE <= CEIL and book.cash >= SLICE
-            and _wait == 0):
-        order = _buy(book, SLICE)
-        if order is not None:
-            _anchor = px
-            _wait = PACER
-            return [order]
+    # Sell first: bank a slice once the close has climbed a full step,
+    # as long as the position stays at or above the floor afterwards.
+    stepped_up = close * 10_000 >= _anchor * (10_000 + STEP)
+    if held_qty > 0 and stepped_up and worth - SLICE >= FLOOR:
+        qty = _sell_qty(held_qty, worth, SLICE)
+        if qty > 0:
+            _anchor = close
+            return [{
+                "side": "sell",
+                "symbol": PAIR,
+                "qty": qty,
+                "max_slippage_bps": SLIP,
+            }]
+
+    # Buy back a slice on a full step down, paced and capped.
+    if close * 10_000 <= _anchor * (10_000 - STEP):
+        if worth + SLICE <= CEIL and state.cash >= SLICE and _wait == 0:
+            order = _buy_order(state, SLICE)
+            if order is not None:
+                _anchor = close
+                _wait = PACER
+                return [order]
 
     return []
 

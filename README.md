@@ -1,22 +1,21 @@
 # cbBTC Scalp Racer: paced grid
 
-[![Competition](https://make.fun/badge/btc-race-4h-20261201-1000.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000)
-[![Rank](https://make.fun/badge/btc-race-4h-20261201-1000/helloESA/cbbtc-scalp-racer/rank.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000)
-[![Reward](https://make.fun/badge/btc-race-4h-20261201-1000/helloESA/cbbtc-scalp-racer/reward.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000)
+![Competition](https://make.fun/badge/btc-race-4h-20261201-1000.svg)
+![Rank](https://make.fun/badge/btc-race-4h-20261201-1000/helloESA/cbbtc-scalp-racer/rank.svg)
+![Reward](https://make.fun/badge/btc-race-4h-20261201-1000/helloESA/cbbtc-scalp-racer/reward.svg)
 
-A paced-grid trading bot for the make.fun bounty [BTC scalp race on 1-minute bars: race a trading bot live for 4 hours](https://make.fun/bounty/btc-race-4h-20261201-1000) (round of 1 December 2026).
+Entry for [BTC scalp race on 1-minute bars](https://make.fun/bounty/btc-race-4h-20261201-1000): a Python bot that trades cbBTC against USDC on 1-minute bars under the agent-fun/bars-replay/v1 protocol, through the vendored `makefun_bars` SDK.
 
 ## Strategy
 
-Four hours of one-minute cbBTC bars, a $1,000 paper account, and a ranking bar of at least 20 trades of $100 or more with drawdown at most 25%. A round trip costs about 26 bps in fees, slippage and price impact.
+- Single symbol: CBBTC, long only, at most one order per bar.
+- Opens with a 300 USDC core long, anchored at that bar's close.
+- Paced grid around the anchor with a 30 bps step: sells one 200 USDC slice when the close rises a full step above the anchor, buys one 200 USDC slice back when the close falls a full step below it, and moves the anchor to that close either way.
+- A grid sell never takes the position below a 200 USDC floor; a grid buy never takes it above a 950 USDC ceiling, and only fires with at least 200 USDC cash in hand.
+- After a grid buy the bot waits 3 bars before buying again, so a straight slide cannot stack buys bar after bar.
+- Sales are sized off the latest close with a small upward pad, and a sale that would leave a sub-minimum remainder sells the whole holding instead, so no order falls under the replay's 100 USDC minimum.
+- Every order carries a 300 bps slippage cap. The bot is a pure function of the bars: no clock, no environment, no randomness, no network.
 
-- A **core long of 300 USDC** goes on at the first price, so the bot is invested from the opening minute.
-- A **grid** trades around it: a close a full **30 bps step** below the last decision price buys a **200 USDC slice** back; a full step above sells one off. A completed round trip banks twice the step on the slice against roughly 26 bps of cost.
-- A **pacer** — 3 bars must pass after any grid buy before the next one — stops one dip leg being bought twice. The wait was measured: none earned less over the same trades, 5 bars or more starved the count. Sells are never paced.
-- The position stays inside a **200–950 USDC band**, so one bad hour cannot sink the account.
+## Measured sizing note
 
-The sizing was measured on this round's frozen four hours, not guessed: a 500 USDC core with 450 USDC slices earned more (+22.42) but traded only 11 times — core plus one slice already touches the position ceiling, so the grid sat parked at its cap. The 300/200 sizing at a 30 bps step traded **31 times for +14.12 USDC**, the best profit of any setting that clears the 20-trade bar with real margin.
-
-## Running it
-
-The bot speaks the `agent-fun/bars-replay/v1` protocol from `main.py` (Python 3.13, standard library plus the vendored `vendor/makefun_bars.py` SDK). It is a deterministic function of the bar stream: no clock, no environment, no randomness, no network.
+A bigger build — a 500 USDC core with 450 USDC slices — earned more per trade but traded only 11 times on the dev window, because the core plus one slice already touches the 950 USDC ceiling and the grid parks at its cap. The shipped sizing (300 USDC core, 200 USDC slices, 30 bps step) traded 31 times for +14.12 USDC. The pacer was measured too: no wait made +13.58 USDC over the same 31 trades, a wait of 5 or more bars dropped to 23 trades and +11.80 USDC, and 3 bars was the sweet spot.
