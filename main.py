@@ -7,23 +7,32 @@ the bots that clear a real bar this time — at least 20 trades of
 26 bps once the 4 bps fee, the 2 bps modelled slippage and the
 fill's own price impact on the pool are counted.
 
-The design is a paced grid, tuned for a short window. A core long of
-half the account goes on at the first price, so the bot is invested
-from the opening minute. From there the grid anchor sits at the
-price of the last decision: a close a full step below it buys one
-large slice back, a close a full step above it sells one slice off.
-A completed round trip banks twice the step on the slice against
-roughly 26 bps of cost.
+The design is a paced grid, tuned for a short window. A core long
+goes on at the first price, so the bot is invested from the opening
+minute. From there the grid anchor sits at the price of the last
+decision: a close a full step below it buys one slice back, a close
+a full step above it sells one slice off. A completed round trip
+banks twice the step on the slice against roughly 26 bps of cost.
 
-The pacer is what makes it a scalp design rather than a day design.
-In four hours there is no time to recover from stacking the whole
-account into the first dip of a falling morning, so after a grid buy
-the bot waits out a fixed number of bars before it may buy again,
-however far the price runs. Sells are never paced: harvesting a
-bounce is always allowed. The position is kept inside a wide band —
-never under 200 USDC, never over 950 — so one bad hour cannot sink
-the account, and the slices are large (450 USDC) because this race
-counts only trades of 100 USDC or more toward its bar.
+The sizing was settled by measurement on this round's frozen four
+hours, and the first guess was wrong in an instructive way. A
+500 USDC core with 450 USDC slices earned the most (+22.42) but
+traded only 11 times: core plus one slice already touches the
+950 USDC position ceiling, so the grid spent the window parked at
+its cap, unable to buy. The bar counts trades, so the slices had to
+shrink until several could stack inside the band. A 300 USDC core
+with 200 USDC slices at a 30 bps step traded 31 times for
++14.12 USDC — the best profit of any setting that clears the trade
+bar with real margin (35 bps earned a touch more, +15.19, but with
+only 25 trades; in an unseen live window the bar is a cliff, and
+margin over it is worth more than a point of paper profit).
+
+The pacer is the scalp safeguard: after a grid buy the bot waits
+out a fixed number of bars before it may buy again, however far the
+price runs, so it cannot stack into the first dip of a falling
+window. Sells are never paced: harvesting a bounce is always
+allowed. The position is kept inside a wide band — never under
+200 USDC, never over 950 — so one bad hour cannot sink the account.
 
 Everything is a pure function of the bars shown: no clock, no
 environment, no randomness, no network. Protocol
@@ -40,13 +49,13 @@ import makefun_bars
 PAIR = "CBBTC"
 QUOTE = 1_000_000  # the replay quotes in micro-USDC
 
-CORE = 500 * QUOTE   # opening long: half the account, first bar
-SLICE = 450 * QUOTE  # one grid trade, in quote value
+CORE = 300 * QUOTE   # opening long
+SLICE = 200 * QUOTE  # one grid trade, in quote value
 FLOOR = 200 * QUOTE  # a grid sell never takes the position under this
 CEIL = 950 * QUOTE   # a grid buy never takes the position over this
 MIN = 100 * QUOTE    # the replay refuses orders smaller than 100 USDC
-STEP = 55            # grid spacing, basis points from the anchor
-PACER = 10           # bars a grid buy must wait after the last one
+STEP = 30            # grid spacing, basis points from the anchor
+PACER = 3           # bars a grid buy must wait after the last one
 SLIP = 300           # per-order slippage cap, basis points off the close
 
 _opened = False  # the core long is on
