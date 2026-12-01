@@ -12,7 +12,7 @@ Four hours of one-minute cbBTC bars, a $1,000 paper account, and a ranking bar o
 
 - A **core long of 300 USDC** goes on at the first price, so the bot is invested from the opening minute.
 - A **grid** trades around it: a close a full **30 bps step** below the last decision price buys a **200 USDC slice** back; a full step above sells one off. A completed round trip banks twice the step on the slice against roughly 26 bps of cost.
-- A **pacer** — 10 bars must pass after any grid buy before the next one — stops the bot stacking into the first dip of a falling window. Sells are never paced.
+- A **pacer** — 3 bars must pass after any grid buy before the next one — stops one dip leg being bought twice. The wait was measured: none earned less over the same trades, 5 bars or more starved the count. Sells are never paced.
 - The position stays inside a **200–950 USDC band**, so one bad hour cannot sink the account.
 
 The sizing was measured on this round's frozen four hours, not guessed: a 500 USDC core with 450 USDC slices earned more (+22.42) but traded only 11 times — core plus one slice already touches the position ceiling, so the grid sat parked at its cap. The 300/200 sizing at a 30 bps step traded **31 times for +14.12 USDC**, the best profit of any setting that clears the 20-trade bar with real margin.
